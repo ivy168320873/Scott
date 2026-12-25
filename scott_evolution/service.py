@@ -124,6 +124,11 @@ def evaluate(
     ohlcv = ohlcv_fn(sym)
     if not isinstance(ohlcv, dict) or not ohlcv.get("closes"):
         raise ValueError(f"無法取得 {sym} 的有效行情")
+    try:
+        signal_history.extend_history(sym, ohlcv)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception("Long horizon update failed for %s", sym)
     paper_sync = None
     latest_bar = _latest_completed_bar(ohlcv)
     if latest_bar:
@@ -224,6 +229,7 @@ def open_paper_from_signal(
     record = signal_history.record_signal(
         {
             "symbol": result["symbol"],
+            "signal_date": (decision.get("data_quality") or {}).get("last_date"),
             "decision": decision.get("decision"),
             "top_tier_score": decision.get("top_tier_score"),
             "market_regime": decision.get("market_regime"),

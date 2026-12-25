@@ -65,7 +65,7 @@ def test_optimizer_never_ranks_by_out_of_sample(monkeypatch):
         train_score = float(params["sm_threshold"])
         score = 100.0 - train_score if is_test else train_score
         return {
-            "num_trades": 3,
+            "num_trades": bt.MIN_ENTRIES,
             "win_rate": score,
             "total_return": score,
             "sharpe": score,

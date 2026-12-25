@@ -23,10 +23,6 @@ def _ema(arr: list, period: int) -> list:
                 out[i] = s / period
         else:
             out[i] = v * k + (out[i - 1] or v) * (1 - k)
-    # Fill initial Nones with first available value for multi-TF EMA
-    first = next((v for v in out if v is not None), None)
-    if first is not None:
-        out = [v if v is not None else first for v in out]
     return out
 
 
@@ -189,7 +185,7 @@ def _simulate_partial(
     """
     Advanced simulation with partial exits + profit protection:
     - Leg 1 (50%): exit at R1 target (locks profit)
-    - Leg 2 (50%): trail with 2× ATR; stop moves to breakeven once R1 is hit
+    - Leg 2 (50%): target R2 or trail with 2× ATR; stop moves to breakeven once R1 is hit
     - Profit protection: when price reaches protect_r × R1, stop → entry + 0.15 × risk
     - Time stop: exit if < 0.3R gain after TIME_STOP_DAYS
     """
@@ -217,13 +213,13 @@ def _simulate_partial(
         equity[i] = cash + (pos1 + pos2) * c
 
         # ── Open new position ────────────────────────────────────────────────
-        if pos1 == 0 and i > 0 and (i - 1) in entry_set:
+        if pos1 == pos2 == 0 and i > 0 and (i - 1) in entry_set:
             _, signal_ep, stp, tgt1, tgt2 = entry_set[i - 1]
             ep = open_price
             initial_risk = max(signal_ep - stp, signal_ep * 0.001)
             stop = ep - initial_risk
             r1 = ep + max(tgt1 - signal_ep, initial_risk)
-            r2 = ep + max(tgt2 - signal_ep, initial_risk)
+            r2 = max(r1, ep + max(tgt2 - signal_ep, initial_risk))
             budget = cash * 0.98
             total_shares = budget / (ep * (1 + commission))
             pos1 = total_shares / 2
@@ -232,6 +228,7 @@ def _simulate_partial(
             leg1_closed = False
             cash -= (pos1 + pos2) * ep * (1 + commission)
             cash = max(cash, 0)
+            equity[i] = cash + (pos1 + pos2) * c
 
         if pos1 + pos2 > 0:
             risk_amt = initial_risk
@@ -290,7 +287,7 @@ def _simulate_partial(
                     "exit_price":   round(r1, 4),
                     "pnl_pct":      round(pnl1, 2),
                     "holding_days": days_held,
-                    "win":          True,
+                    "win":          pnl1 > 0,
                     "leg":          "L1",
                     "entry_idx":    entry_idx,
                     "exit_idx":     i,
@@ -315,8 +312,9 @@ def _simulate_partial(
             # Close-based time exit or explicit final liquidation.
             forced = i == len(closes) - 1
 
-            if time_exit or forced:
-                exit_p = c
+            target_hit = leg1_closed and hi >= r2
+            if target_hit or time_exit or forced:
+                exit_p = r2 if target_hit else c
                 for px, label in [(pos1, "L1"), (pos2, "L2")]:
                     if px > 0:
                         proceeds = px * exit_p * (1 - commission)
@@ -580,6 +578,7 @@ def strategy_decision_core(
     cr_threshold:  int = 55,    # 追高風險 max
     rs_threshold:  int = 60,    # 多週期共振 min (%)
     cost_params: dict | None = None,
+    *, _start: int = 0,
 ) -> dict:
     """
     Decision Core 四模組策略 (mirrors TradingView Pine Script).
@@ -599,8 +598,8 @@ def strategy_decision_core(
     ema20_arr = _ema(closes, 20)
     ema50_arr = _ema(closes, 50)
     ema100    = _ema(closes, 100)
-    ema250    = _ema(closes, 250) if n >= 250 else [closes[0]] * n
-    ema400    = _ema(closes, 400) if n >= 400 else [closes[0]] * n
+    ema250    = _ema(closes, 250)
+    ema400    = _ema(closes, 400)
     sma20_arr = _sma(closes, 20)
     vol_ma_arr = _sma(volumes, 20)
 
@@ -623,7 +622,7 @@ def strategy_decision_core(
     in_pos   = False
     trail_stop = 0.0
 
-    for i in range(max(60, 400 if n >= 400 else 250), n):
+    for i in range(max(249, _start), n):
         c = closes[i]; rsi = rsi_arr[i]; mhv = mh[i] or 0
         vm = vol_ma_arr[i] or 1; vr = volumes[i] / vm
 
@@ -651,8 +650,8 @@ def strategy_decision_core(
 
         # ── Module 4: Resonance ─────────────────────────────────────────────
         daily_b   = c > ema20_arr[i] and ema20_arr[i] > ema50_arr[i]
-        weekly_b  = c > ema100[i] and ema100[i] > ema250[i]
-        monthly_b = c > ema400[i]
+        weekly_b  = ema250[i] is not None and c > ema100[i] and ema100[i] > ema250[i]
+        monthly_b = ema400[i] is not None and c > ema400[i]
         resonance = sum([daily_b, weekly_b, monthly_b, mhv > 0, rsi > 50]) * 20
 
         # ── Entry / Exit ────────────────────────────────────────────────────
@@ -691,6 +690,7 @@ def strategy_decision_core_v2(
     r1_mult:       float = 1.5, # R1 = entry + r1_mult * ATR
     r2_mult:       float = 4.0, # R2 = entry + r2_mult * ATR
     cost_params: dict | None = None,
+    *, _start: int = 0,
 ) -> dict:
     """
     Decision Core v2 — maximised win rate via strict entry filters + partial exits.
@@ -719,8 +719,8 @@ def strategy_decision_core_v2(
     ema50_arr = _ema(closes, 50)
     ema100    = _ema(closes, 100)
     ema200    = _ema(closes, 200)
-    ema250    = _ema(closes, 250) if n >= 250 else [closes[0]] * n
-    ema400    = _ema(closes, 400) if n >= 400 else [closes[0]] * n
+    ema250    = _ema(closes, 250)
+    ema400    = _ema(closes, 400)
     sma20_arr = _sma(closes, 20)
     vol_ma5   = _sma(volumes, 5)
     vol_ma20  = _sma(volumes, 20)
@@ -754,25 +754,15 @@ def strategy_decision_core_v2(
     obv_ema = _ema(obv, 20)
 
     entries = []  # (idx, entry_price, stop, r1, r2)
-    in_pos  = False
 
     # 60-bar warmup: MACD(35)+signal(9) needs ~44 bars, BB needs 39, RSI needs 14
     # EMA200 is filled from first available value — valid but approximate when n<200
     warmup = 60
 
-    for i in range(warmup, n - 1):
+    for i in range(max(warmup, _start), n - 1):
         c = closes[i]; rsi = rsi_arr[i]; mhv = mh[i] or 0
         vm20 = vol_ma20[i] or 1; vr = volumes[i] / vm20
         vm5  = vol_ma5[i] or 1
-
-        if in_pos:
-            # Exit handled by _simulate_partial; check if any entry was closed
-            # (approximation: reset after 15 days or if stop would have been hit)
-            # We simply allow a new entry if the last entry was >15 bars ago
-            last_entry_idx = entries[-1][0] if entries else 0
-            if i - last_entry_idx > 15:
-                in_pos = False
-            continue
 
         # ── Filter 1: Regime — price > EMA200 ───────────────────────────────
         if ema200[i] is None or c <= ema200[i]:
@@ -820,8 +810,8 @@ def strategy_decision_core_v2(
 
         # ── Module 4: Resonance ──────────────────────────────────────────────
         daily_b   = c > ema20_arr[i] and ema20_arr[i] > ema50_arr[i]
-        weekly_b  = c > ema100[i] and ema100[i] > ema250[i]
-        monthly_b = c > ema400[i]
+        weekly_b  = ema250[i] is not None and c > ema100[i] and ema100[i] > ema250[i]
+        monthly_b = ema400[i] is not None and c > ema400[i]
         resonance = sum([daily_b, weekly_b, monthly_b, mhv > 0, rsi > 50]) * 20
 
         # ── Entry condition (strict) ─────────────────────────────────────────
@@ -836,7 +826,6 @@ def strategy_decision_core_v2(
             r1      = c + atr * r1_mult
             r2      = c + atr * r2_mult
             entries.append((i, c, stop, r1, r2))
-            in_pos = True
 
     if not entries:
         # Fall back to standard simulation with no trades
@@ -870,6 +859,7 @@ def strategy_decision_core_v3(
     net_vol_days:   int  = 3,     # up-vol days > dn-vol days in last N bars
     bb_squeeze_days: int = 2,     # BB squeeze must persist for N consecutive days
     cost_params: dict | None = None,
+    *, _start: int = 0,
 ) -> dict:
     """
     Decision Core V3 — highest win rate.
@@ -901,8 +891,8 @@ def strategy_decision_core_v3(
     ema50_arr  = _ema(closes, 50)
     ema100     = _ema(closes, 100)
     ema200     = _ema(closes, 200)
-    ema250     = _ema(closes, 250) if n >= 250 else [closes[0]] * n
-    ema400     = _ema(closes, 400) if n >= 400 else [closes[0]] * n
+    ema250     = _ema(closes, 250)
+    ema400     = _ema(closes, 400)
     sma20_arr  = _sma(closes, 20)
     vol_ma5    = _sma(volumes, 5)
     vol_ma20   = _sma(volumes, 20)
@@ -936,20 +926,13 @@ def strategy_decision_core_v3(
     obv_ema = _ema(obv, 20)
 
     entries = []
-    in_pos  = False
     warmup  = 65
 
-    for i in range(warmup, n - 1):
+    for i in range(max(warmup, _start), n - 1):
         c   = closes[i]; rsi = rsi_arr[i]; mhv = mh[i] or 0
         vm20 = vol_ma20[i] or 1; vr = volumes[i] / vm20
         vm5  = vol_ma5[i] or 1
         atr  = atr_arr[i]
-
-        if in_pos:
-            last_entry_idx = entries[-1][0] if entries else 0
-            if i - last_entry_idx > 15:
-                in_pos = False
-            continue
 
         # ══ V2 FILTERS ════════════════════════════════════════════════════════
 
@@ -1037,8 +1020,8 @@ def strategy_decision_core_v3(
         chase_risk = round(min(dev_risk + atr_risk, 100))
 
         daily_b   = c > ema20_arr[i] and ema20_arr[i] > ema50_arr[i]
-        weekly_b  = c > ema100[i] and ema100[i] > ema250[i]
-        monthly_b = c > ema400[i]
+        weekly_b  = ema250[i] is not None and c > ema100[i] and ema100[i] > ema250[i]
+        monthly_b = ema400[i] is not None and c > ema400[i]
         resonance = sum([daily_b, weekly_b, monthly_b, mhv > 0, rsi > 50]) * 20
 
         if not (smart_money > sm_threshold and bear_pres < bp_threshold
@@ -1059,7 +1042,6 @@ def strategy_decision_core_v3(
         r1  = c + risk_amt * r1_mult
         r2  = c + risk_amt * r2_mult
         entries.append((i, c, stop, r1, r2))
-        in_pos = True
 
     if not entries:
         empty = [False] * n
@@ -1072,10 +1054,30 @@ def strategy_decision_core_v3(
     return {**sim, **stats}
 
 
+MIN_ENTRIES = 10  # screening floor, not a statistical guarantee
+
+
+def _entries(stats):
+    trades = stats.get("trades")
+    if trades is None:
+        return stats["num_trades"]
+    return len({t["entry_idx"] if "entry_idx" in t else t["entry_date"] for t in trades})
+
+
+def evaluate_holdout(fn, train, test, params):
+    """Use prior observations for indicators only. Start flat at the split."""
+    if fn not in (strategy_decision_core, strategy_decision_core_v2, strategy_decision_core_v3):
+        return fn(test, **params)
+    result = fn(train + test, **params, _start=len(train))
+    stats = _stats(result["trades"], result["equity"][len(train):], 100_000.0,
+                   [bar["close"] for bar in test], [bar["date"] for bar in test])
+    return {**stats, "trades": result["trades"]}
+
+
 def optimize_parameters(
     ohlcv: list,
     strategy: str = "decision_core_v3",
-    metric: str = "win_rate",
+    metric: str = "expectancy",
 ) -> dict:
     """
     Grid search over key parameters. Parameter selection uses training data only;
@@ -1090,6 +1092,10 @@ def optimize_parameters(
     train = ohlcv[:split]
     test  = ohlcv[split:]
 
+    if strategy not in STRATEGIES:
+        return {"error": "未知策略"}
+    if strategy == "decision_core_v3" and len(test) < 67:
+        return {"error": "V3 驗證區間至少需要 67 根日 K（含 65 根暖機）"}
     # Base grid (shared by V2 and V3)
     base_grid = [
         {"sm_threshold": sm, "bp_threshold": bp, "cr_threshold": cr,
@@ -1102,6 +1108,12 @@ def optimize_parameters(
         for rh in (65, 68)
     ]
 
+    if strategy == "decision_core":
+        # V1 has no RSI parameters. Collapse duplicate combinations.
+        base_grid = [dict(items) for items in dict.fromkeys(
+            tuple((k, v) for k, v in p.items() if not k.startswith("rsi_"))
+            for p in base_grid
+        )]
     # V3 extra dimensions
     if strategy == "decision_core_v3":
         grid = [
@@ -1120,13 +1132,14 @@ def optimize_parameters(
         "calmar", "profit_factor", "expectancy",
     }
     if metric not in allowed_metrics:
-        metric = "win_rate"
+        metric = "expectancy"
 
+    failures = 0
     candidates = []
     for p in grid:
         try:
             tr = fn(train, **p)
-            if tr["num_trades"] < 2:
+            if _entries(tr) < MIN_ENTRIES:
                 continue
             candidates.append({
                 "params": p,
@@ -1134,26 +1147,34 @@ def optimize_parameters(
                 "is_win_rate": round(tr["win_rate"], 1),
                 "is_total_ret": round(tr["total_return"], 2),
                 "is_trades": tr["num_trades"],
+                "is_entries": _entries(tr),
             })
         except Exception:
-            continue
+            failures += 1
 
+    if failures == len(grid):
+        return {"error": "所有參數組合執行失敗，請檢查策略與輸入"}
     candidates.sort(key=lambda x: x["is_score"], reverse=True)
     results = []
-    for candidate in candidates[:12]:
+    for candidate in candidates[:3]:
         try:
-            oos = fn(test, **candidate["params"])
+            oos = evaluate_holdout(fn, train, test, candidate["params"])
             results.append({
                 **candidate,
                 "oos_" + metric: round(float(oos.get(metric, 0) or 0), 2),
                 "oos_win_rate": round(oos["win_rate"], 1),
                 "oos_total_ret": round(oos["total_return"], 2),
                 "oos_trades": oos["num_trades"],
+                "oos_entries": _entries(oos),
+                "oos_small": _entries(oos) < MIN_ENTRIES,
+                "oos_drawdown": oos.get("max_drawdown"),
+                "oos_expectancy": oos.get("expectancy"),
+                "oos_hold": oos.get("bh_return"),
                 "oos_sharpe": oos.get("sharpe", 0),
                 "oos_profit_factor": oos.get("profit_factor", 0),
             })
         except Exception:
-            continue
+            return {"error": "入選參數驗證失敗，未以其他組合替補"}
 
     # Keep training rank.  Never re-sort by a held-out statistic.
     top3 = results[:3]
@@ -1161,7 +1182,10 @@ def optimize_parameters(
         "metric": metric,
         "selection_basis": "in_sample_only",
         "top_params": top3,
-        "total_tested": len(candidates),
+        "total_tested": len(grid),
+        "qualified": len(candidates),
+        "failed": failures,
+        "min_entries": MIN_ENTRIES,
         "oos_evaluated": len(results),
         "test_period": f"{test[0]['date']} → {test[-1]['date']}",
     }
@@ -1179,21 +1203,31 @@ def walk_forward(
     """
     n = len(ohlcv)
     split = int(n * train_pct)
-    if split < 60 or (n - split) < 30:
-        return {"error": "數據不足以進行走向前測試（需至少 200 天）"}
+    minimum = {"decision_core_v3": 67, "decision_core_v2": 62, "decision_core": 62}.get(strategy, 30)
+    if split < max(60, minimum) or n - split < minimum:
+        return {"error": f"訓練至少 {max(60, minimum)} 根、驗證至少 {minimum} 根日 K，請調整切分比例"}
 
     train_data = ohlcv[:split]
     test_data  = ohlcv[split:]
 
     fn = STRATEGIES.get(strategy, strategy_decision_core)
-    p  = {k: v for k, v in (params or {}).items() if isinstance(v, (int, float))}
+    p  = {k: v for k, v in (params or {}).items() if not k.startswith("_") and isinstance(v, (int, float))}
 
     in_sample  = fn(train_data, **p)
-    out_sample = fn(test_data,  **p)
+    out_sample = evaluate_holdout(fn, train_data, test_data, p)
 
-    # Robustness: out-of-sample return / in-sample return
-    robustness = round(out_sample["total_return"] / in_sample["total_return"], 2) \
-                 if in_sample["total_return"] != 0 else 0
+    train_ret, test_ret = in_sample["total_return"], out_sample["total_return"]
+    enough = min(_entries(in_sample), _entries(out_sample)) >= MIN_ENTRIES
+    robustness = None
+    if not enough:
+        note = f"樣本不足，兩段各需至少 {MIN_ENTRIES} 次進場"
+    elif test_ret <= 0:
+        note = "樣本外未獲正報酬"
+    elif train_ret <= 0:
+        note = "樣本內未獲正報酬，無法比較"
+    else:
+        robustness = round(test_ret / train_ret, 2)
+        note = "兩段皆為正報酬，單次切分仍需跨期驗證"
 
     return {
         "in_sample":   {k: v for k, v in in_sample.items()  if k not in ("equity", "bh_equity", "trades")},
@@ -1201,8 +1235,9 @@ def walk_forward(
         "in_period":   f"{train_data[0]['date']} → {train_data[-1]['date']}",
         "out_period":  f"{test_data[0]['date']}  → {test_data[-1]['date']}",
         "robustness":  robustness,
-        "note": ("✅ 策略穩健" if robustness > 0.5 else
-                 "⚠️ 過度擬合風險" if in_sample["total_return"] > 0 else "❌ 策略整體無效"),
+        "note": note,
+        "train_entries": _entries(in_sample),
+        "test_entries": _entries(out_sample),
     }
 
 
@@ -1226,14 +1261,14 @@ STRATEGY_NAMES = {
     "bollinger":         "布林通道策略",
     "combined":          "多指標綜合策略",
     "decision_core":     "決策核心四模組策略",
-    "decision_core_v2":  "決策核心 V2（最高勝率）",
+    "decision_core_v2":  "決策核心 V2",
     "decision_core_v3":  "決策核心 V3（精準入場）",
 }
 
 
 def run(ohlcv: list[dict], strategy: str, params: dict, cost_params: dict | None = None) -> dict:
     fn = STRATEGIES.get(strategy, strategy_rsi)
-    clean_params = {k: v for k, v in params.items() if isinstance(v, (int, float))}
+    clean_params = {k: v for k, v in params.items() if not k.startswith("_") and isinstance(v, (int, float))}
     simulation_costs = {"base_commission": 0.0} if cost_params and cost_params.get("enabled") else None
     result = fn(ohlcv, **clean_params, cost_params=simulation_costs)
 

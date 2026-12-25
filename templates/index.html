@@ -1368,6 +1368,7 @@ body{padding-bottom:52px}
 <div id="toast-container" style="position:fixed;top:60px;right:16px;z-index:9999;display:flex;flex-direction:column;gap:8px;pointer-events:none"></div>
 
 <div class="container">
+  {% include "research_panel.html" %}
 
   <!-- ══ MarketOverviewCard ══ -->
   <div class="moc-wrap" id="moc-wrap">
@@ -2056,7 +2057,7 @@ body{padding-bottom:52px}
             <option value="bollinger">布林通道策略</option>
             <option value="combined">多指標綜合策略</option>
             <option value="decision_core">決策核心四模組策略</option>
-            <option value="decision_core_v2">決策核心 V2（最高勝率）</option>
+            <option value="decision_core_v2">決策核心 V2</option>
             <option value="decision_core_v3" selected>🏆 決策核心 V3（精準入場）</option>
           </select>
         </div>
@@ -2693,7 +2694,7 @@ body{padding-bottom:52px}
 
     <!-- Walk-forward backtest -->
     <div class="sr-card" style="margin-bottom:14px">
-      <div style="font-size:.78rem;font-weight:700;margin-bottom:12px">📈 走向前回測（決策核心四模組）</div>
+      <div style="font-size:.78rem;font-weight:700;margin-bottom:12px">📈 分段驗證（V1 決策核心）</div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:flex-end;margin-bottom:10px">
         <div>
           <div style="font-size:.7rem;color:var(--muted);margin-bottom:3px">訓練集比例</div>
@@ -2705,6 +2706,7 @@ body{padding-bottom:52px}
         </div>
         <button class="btn btn-secondary" style="font-size:.76rem" onclick="qtWalkForward()">▶ 執行走向前測試</button>
       </div>
+      <p style="font-size:.78rem;color:var(--muted)">量化驗證採每次買賣各 0.1% 固定佣金，未另計稅與滑價。分批出場逐筆計算勝率，進場次數按同一部位合併。</p>
       <div id="qt-wf-result"></div>
     </div>
 
@@ -2719,8 +2721,8 @@ body{padding-bottom:52px}
         <div>
           <div style="font-size:.7rem;color:var(--muted);margin-bottom:3px">版本</div>
           <select id="qt-v-select" class="qty-input" style="padding:6px 10px;border-radius:6px;border:1px solid var(--surface2);background:var(--surface2);color:var(--text);font-size:.82rem">
-            <option value="decision_core_v3" selected>V3 精準入場（建議）</option>
-            <option value="decision_core_v2">V2 最高勝率</option>
+            <option value="decision_core_v3" selected>V3 趨勢篩選</option>
+            <option value="decision_core_v2">V2 分批出場</option>
             <option value="decision_core">V1 原始版</option>
           </select>
         </div>
@@ -2731,7 +2733,7 @@ body{padding-bottom:52px}
             <option value="profit_factor">獲利因子</option>
             <option value="sortino">Sortino</option>
             <option value="calmar">Calmar</option>
-            <option value="expectancy">期望值</option>
+            <option value="expectancy" selected>每筆期望值</option>
           </select>
         </div>
         <button class="btn btn-primary" style="font-size:.76rem" onclick="qtBacktestV2()">▶ 執行回測</button>
@@ -3568,11 +3570,11 @@ function calcResonance(closes, macdHistArr, rsiArr) {
 // 2. Yahoo Finance Data Fetch
 // ══════════════════════════════════════════════════════
 
-async function fetchOHLCV(symbol) {
+async function fetchOHLCV(symbol, period='1y') {
   // Try direct Yahoo Finance first (works from most browsers)
   const yUrls = [
-    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1y&interval=1d&events=history`,
-    `https://query2.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1y&interval=1d&events=history`,
+    `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=${period}&interval=1d&events=history`,
+    `https://query2.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=${period}&interval=1d&events=history`,
   ];
 
   for (const url of yUrls) {
@@ -3586,7 +3588,7 @@ async function fetchOHLCV(symbol) {
   }
 
   // Fallback: backend proxy (uses demo data when Yahoo is blocked server-side)
-  const r2 = await fetch(`/api/chart/${encodeURIComponent(symbol)}?range=1y&interval=1d`);
+  const r2 = await fetch(`/api/chart/${encodeURIComponent(symbol)}?range=${period}&interval=1d`);
   if (!r2.ok) throw new Error(`無法取得 ${symbol} 資料`);
   const j2 = await r2.json();
   if (!j2?.chart?.result?.[0]) throw new Error(`無有效資料：${symbol}`);
@@ -4716,7 +4718,7 @@ async function search(sym) {
   destroyAll();
 
   try {
-    const raw = await fetchOHLCV(symbol || 'NVDA');
+    const raw = await fetchOHLCV(symbol || 'NVDA','5y');
     const d = computeAll(raw);
     _lastOHLCV = raw.ohlcv.map(o => ({
       date:   o.date.toISOString().slice(0,10),
@@ -5105,6 +5107,7 @@ function _getTcParams() {
 }
 
 async function runBacktest() {
+  if (_lastComputedData?.isDemo) { alert("模擬行情不列入策略驗證"); return; }
   if (!_lastOHLCV) { alert('請先查詢一支股票'); return; }
 
   const strategy = document.getElementById('bt-strategy').value;
@@ -5124,7 +5127,7 @@ async function runBacktest() {
     const res = await fetch('/api/backtest', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ symbol: _lastSymbol, strategy, params, ohlcv: _lastOHLCV, cost_params }),
+      body: JSON.stringify({ symbol: _lastSymbol, strategy, params, ohlcv: _lastOHLCV, is_demo: !!_lastComputedData?.isDemo, cost_params }),
     });
     const j = await res.json();
     document.getElementById('bt-loading').style.display = 'none';
@@ -5336,7 +5339,7 @@ async function fetchSignal(d) {
 
 async function fetchFreshData(symbol) {
   try {
-    const raw = await fetchOHLCV(symbol);
+    const raw = await fetchOHLCV(symbol,'5y');
     return computeAll(raw);
   } catch { return null; }
 }
@@ -5402,7 +5405,7 @@ async function refreshSignal() {
   // Re-fetch fresh OHLCV to get latest price
   const fresh = await fetchFreshData(_lastComputedData.symbol);
   const d = fresh || _lastComputedData;
-  if (fresh) { _lastComputedData = fresh; _lastOHLCV = fresh.ohlcv?.map(o => ({
+  if (fresh && fresh.symbol === _lastSymbol) { _lastComputedData = fresh; _lastOHLCV = fresh.ohlcv?.map(o => ({
     date: o.date?.toISOString?.()?.slice(0,10) ?? o.date, open: o.open,
     high: o.high, low: o.low, close: o.close, volume: o.volume })) ?? _lastOHLCV; }
 
@@ -10373,10 +10376,8 @@ async function qtWalkForward() {
   el.innerHTML = '<div style="color:var(--muted);font-size:.8rem;padding:6px 0">⏳ 回測中…</div>';
   const trainPct = parseFloat(document.getElementById('qt-wf-split')?.value) || 0.7;
   try {
-    const ohlcv = _lastOHLCV.ohlcv.map(d => ({
-      date: d.date.toISOString().slice(0,10), open: d.open, high: d.high,
-      low: d.low, close: d.close, volume: d.volume,
-    }));
+    const ohlcv = _optOhlcv();
+    if (!ohlcv) throw Error('模擬行情不列入策略驗證');
     const r = await fetch('/api/walkforward', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
@@ -10390,12 +10391,12 @@ async function qtWalkForward() {
     el.innerHTML = `
       <div style="margin-bottom:8px;font-size:.8rem">
         <span style="font-weight:700;color:${robColor}">${j.note}</span>
-        <span style="color:var(--muted);margin-left:8px">穩健性 ${(j.robustness*100).toFixed(0)}%</span>
+        <span style="color:var(--muted);margin-left:8px">進場 ${j.train_entries}／${j.test_entries} 次 · ${j.robustness==null?'不比較':'外／內報酬比 '+j.robustness+' 倍'}</span>
       </div>
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
         ${[['樣本內（訓練）', isStat, j.in_period], ['樣本外（驗證）', osStat, j.out_period]].map(([lbl, s, period]) => `
           <div style="background:var(--surface2);border-radius:8px;padding:10px 12px">
-            <div style="font-size:.7rem;color:var(--muted);margin-bottom:6px">${lbl} · ${period || ''}</div>
+            <div style="font-size:.7rem;color:var(--muted);margin-bottom:6px">${lbl} · ${_esc(period || '')}</div>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:5px;font-size:.77rem">
               <div>總報酬 <b class="${(s?.total_return||0)>=0?'pos':'neg'}">${s?.total_return?.toFixed(1)}%</b></div>
               <div>年化 <b class="${(s?.annual_return||0)>=0?'pos':'neg'}">${s?.annual_return?.toFixed(1)}%</b></div>
@@ -10422,16 +10423,14 @@ async function qtBacktestV2() {
   if (!el) return;
   if (!_lastOHLCV) { el.innerHTML = '<div style="color:var(--muted);font-size:.8rem">請先查詢一支股票</div>'; return; }
   const ver = document.getElementById('qt-v-select')?.value || 'decision_core_v3';
-  const verLabel = {'decision_core_v3':'V3 精準入場','decision_core_v2':'V2 最高勝率','decision_core':'V1 原始'}[ver] || ver;
+  const verLabel = {'decision_core_v3':'V3 趨勢篩選','decision_core_v2':'V2 分批出場','decision_core':'V1 原始'}[ver] || ver;
   el.innerHTML = `<div style="color:var(--muted);font-size:.8rem;padding:6px 0">⏳ ${verLabel} 回測中…</div>`;
   try {
-    const ohlcv = _lastOHLCV.ohlcv.map(d => ({
-      date: d.date.toISOString().slice(0,10), open: d.open, high: d.high,
-      low: d.low, close: d.close, volume: d.volume,
-    }));
+    const ohlcv = _optOhlcv();
+    if (!ohlcv) throw Error('模擬行情不列入策略驗證');
     const r = await fetch('/api/backtest', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ strategy: ver, ohlcv, params: {} }),
+      body: JSON.stringify({ symbol: _lastSymbol, strategy: ver, ohlcv, params: {} }),
     });
     const j = await r.json();
     if (!j.ok) { el.innerHTML = `<div style="color:var(--bear);font-size:.8rem">${_esc(j.error)}</div>`; return; }
@@ -10475,14 +10474,12 @@ async function qtOptimize() {
   const el = document.getElementById('qt-v2-result');
   if (!el) return;
   if (!_lastOHLCV) { el.innerHTML = '<div style="color:var(--muted);font-size:.8rem">請先查詢一支股票</div>'; return; }
-  const metric = document.getElementById('qt-opt-metric')?.value || 'win_rate';
+  const metric = document.getElementById('qt-opt-metric')?.value || 'expectancy';
   const metricLabels = {win_rate:'勝率', profit_factor:'獲利因子', sortino:'Sortino', calmar:'Calmar', expectancy:'期望值'};
-  el.innerHTML = `<div style="color:var(--muted);font-size:.8rem;padding:6px 0">⏳ 參數最佳化中（按 ${metricLabels[metric]||metric} 排序）…<br><span style="font-size:.65rem">網格搜尋 ~288 組參數，需 30–60 秒</span></div>`;
+  el.innerHTML = `<div style="color:var(--muted);font-size:.8rem;padding:6px 0">⏳ 參數最佳化中（按 ${metricLabels[metric]||metric} 排序）…<br><span style="font-size:.65rem">網格搜尋中，耗時依資料長度而定</span></div>`;
   try {
-    const ohlcv = _lastOHLCV.ohlcv.map(d => ({
-      date: d.date.toISOString().slice(0,10), open: d.open, high: d.high,
-      low: d.low, close: d.close, volume: d.volume,
-    }));
+    const ohlcv = _optOhlcv();
+    if (!ohlcv) throw Error('模擬行情不列入策略驗證');
     const ver = document.getElementById('qt-v-select')?.value || 'decision_core_v3';
     const r = await fetch('/api/optimize', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -10491,7 +10488,7 @@ async function qtOptimize() {
     const j = await r.json();
     if (!j.ok) { el.innerHTML = `<div style="color:var(--bear);font-size:.8rem">${_esc(j.error)}</div>`; return; }
     if (!j.top_params || j.top_params.length === 0) {
-      el.innerHTML = '<div style="color:var(--muted);font-size:.8rem">無足夠交易次數的參數組合（樣本太短？）</div>'; return;
+      el.innerHTML = '<div style="color:var(--muted);font-size:.8rem">沒有組合達到至少 10 次不同進場。請增加歷史期間或檢查策略條件。</div>'; return;
     }
     const rows = j.top_params.map((item, idx) => {
       const p = item.params;
@@ -10501,21 +10498,23 @@ async function qtOptimize() {
         <div style="background:var(--surface2);border-radius:8px;padding:10px 12px;margin-bottom:8px">
           <div style="font-size:.72rem;font-weight:700;margin-bottom:6px">#${idx+1}（樣本內排名）
             <span>樣本內 ${metricLabels[metric]||metric} ${item.is_score}</span>
-            <span style="color:${wrC};margin-left:6px">樣本外勝率 ${wr}%</span>
-            <span style="color:var(--muted);margin-left:6px;font-weight:400">報酬 ${item.oos_total_ret}%  交易 ${item.oos_trades}次  Sharpe ${item.oos_sharpe}</span>
+            <span style="color:${wrC};margin-left:6px">樣本外勝率 ${item.oos_entries?wr+"%":"—"}</span>
+            <span style="color:var(--muted);margin-left:6px;font-weight:400">報酬 ${item.oos_total_ret}% · 持有標的 ${item.oos_hold}% · 最大回撤 ${item.oos_drawdown}% · Sharpe ${item.oos_sharpe}</span>
+            <br><span>樣本內／外進場 ${item.is_entries}／${item.oos_entries} 次 · 每筆期望值 ${item.oos_entries?item.oos_expectancy+"%":"—"} ${item.oos_small?'⚠ 驗證樣本不足':''}</span>
           </div>
           <div style="font-size:.68rem;color:var(--muted);display:flex;flex-wrap:wrap;gap:6px">
             <span>主力>${p.sm_threshold}</span>
             <span>空壓&lt;${p.bp_threshold}</span>
             <span>追高&lt;${p.cr_threshold}</span>
             <span>共振≥${p.rs_threshold}</span>
-            <span>RSI ${p.rsi_lo}–${p.rsi_hi}</span>
+            <span>${p.rsi_lo==null?'':'RSI '+p.rsi_lo+'–'+p.rsi_hi}</span>
+            <span>${p.max_5d_gain==null?'':'5 日漲幅上限 '+p.max_5d_gain+'% · EMA 斜率 '+p.ema_slope_bars+' 日'}</span>
           </div>
         </div>`;
     }).join('');
     el.innerHTML = `
       <div style="font-size:.72rem;color:var(--muted);margin-bottom:8px">
-        測試集：${j.test_period} · 總測試：${j.total_tested} 組<br>
+        測試集 ${_esc(j.test_period)} · 共 ${j.total_tested} 組 · 達標 ${j.qualified} · 失敗 ${j.failed}<br>
         參數只依樣本內 ${metricLabels[metric]||metric} 排名；樣本外結果僅用於驗證，不參與排序
       </div>
       ${rows}`;
@@ -10528,17 +10527,15 @@ async function qtOptimize() {
 
 function _optOhlcv() {
   if (!_lastOHLCV) return null;
-  return _lastOHLCV.ohlcv.map(d => ({
-    date: d.date.toISOString().slice(0,10),
-    open: d.open, high: d.high, low: d.low, close: d.close, volume: d.volume,
-  }));
+  if (_lastComputedData?.isDemo) return null;
+  return _lastOHLCV.map(({date,open,high,low,close,volume})=>({date,open,high,low,close,volume}));
 }
 
 async function optRun(analysis) {
   const el = document.getElementById('opt-result');
   if (!el) return;
   const ohlcv = _optOhlcv();
-  if (!ohlcv) { el.innerHTML = '<div style="color:var(--muted);font-size:.8rem">請先查詢一支股票以載入數據</div>'; return; }
+  if (!ohlcv) { el.innerHTML = '<div style="color:var(--muted);font-size:.8rem">請先查詢股票並確認已取得真實行情</div>'; return; }
 
   const labels = {
     rolling_wf: '滾動走向前測試（評估樣本外穩健性）',
