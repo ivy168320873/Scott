@@ -46,6 +46,11 @@ _GRID_V2 = [
 
 
 def _grid(strategy: str) -> list[dict]:
+    if strategy == "decision_core":
+        return [dict(p) for p in dict.fromkeys(
+            tuple((k, v) for k, v in row.items() if not k.startswith("rsi_"))
+            for row in _GRID_V2
+        )]
     return _GRID_V3 if "v3" in strategy else _GRID_V2
 
 
@@ -55,7 +60,7 @@ def _fn(strategy: str):
 
 def _score(r: dict) -> float:
     """Composite in-sample score: balances win rate, Sortino, profit factor."""
-    if r["num_trades"] < 2:
+    if _bt._entries(r) < _bt.MIN_ENTRIES:
         return -999.0
     wr  = r.get("win_rate", 0)
     sr  = min(r.get("sortino", 0), 5)
@@ -69,9 +74,9 @@ def _score(r: dict) -> float:
 def rolling_walk_forward(
     ohlcv: list,
     strategy: str = "decision_core_v3",
-    train_bars: int = 252,   # ≈1 year
+    train_bars: int = 504,   # ≈2 years
     test_bars:  int = 63,    # ≈1 quarter
-    step_bars:  int = 42,    # ≈2 months per step
+    step_bars:  int = 63,    # disjoint quarters
 ) -> dict:
     """
     Slides a training window across history:
@@ -82,6 +87,8 @@ def rolling_walk_forward(
     Returns per-window results, recommended stable params, robustness verdict.
     """
     n = len(ohlcv)
+    if min(train_bars, test_bars) < 1 or step_bars < test_bars:
+        return {"error": "需使用正數且不重疊的驗證區間"}
     if n < train_bars + test_bars:
         return {"error": f"數據不足（需至少 {train_bars + test_bars} 個交易日）"}
 
@@ -116,7 +123,7 @@ def rolling_walk_forward(
 
         # ── Apply best params on unseen test period ───────────────────────
         try:
-            oos = fn(test, **best_params)
+            oos = _bt.evaluate_holdout(fn, train, test, best_params)
         except Exception:
             start += step_bars
             continue
@@ -129,6 +136,7 @@ def rolling_walk_forward(
             "oos_win_rate":  round(oos.get("win_rate", 0), 1),
             "oos_return":    round(oos.get("total_return", 0), 2),
             "oos_trades":    oos.get("num_trades", 0),
+            "entries": _bt._entries(oos),
             "oos_sortino":   oos.get("sortino", 0),
             "oos_pf":        oos.get("profit_factor", 0),
             "params":        best_params,
@@ -140,48 +148,33 @@ def rolling_walk_forward(
 
     valid = [w for w in windows if w["oos_trades"] > 0]
 
-    # ── Parameter frequency analysis ──────────────────────────────────────
-    combo_freq: dict[str, int] = {}
-    for w in valid:
-        p = w["params"]
-        key = (f"主力>{p.get('sm_threshold',65)} "
-               f"空壓<{p.get('bp_threshold',25)} "
-               f"追高<{p.get('cr_threshold',45)} "
-               f"共振≥{p.get('rs_threshold',80)}")
+    # Parameter stability must not depend on whether the test window traded.
+    import json
+    combo_freq = {}
+    for window in windows:
+        key = json.dumps(window["params"], sort_keys=True)
         combo_freq[key] = combo_freq.get(key, 0) + 1
-
-    best_key = max(combo_freq, key=combo_freq.get) if combo_freq else None
-    stability = round(combo_freq[best_key] / len(valid) * 100, 0) if best_key and valid else 0
-
-    # ── Recommended params (most frequently optimal) ──────────────────────
-    rec_params = {}
-    if best_key:
-        # Find the full param dict that generated best_key
-        for w in valid:
-            p = w["params"]
-            key = (f"主力>{p.get('sm_threshold',65)} "
-                   f"空壓<{p.get('bp_threshold',25)} "
-                   f"追高<{p.get('cr_threshold',45)} "
-                   f"共振≥{p.get('rs_threshold',80)}")
-            if key == best_key:
-                rec_params = p
-                break
+    best_key = max(combo_freq, key=combo_freq.get)
+    stability = round(combo_freq[best_key] / len(windows) * 100, 1)
+    rec_params = json.loads(best_key)
 
     avg_is_wr  = round(sum(w["is_win_rate"]  for w in valid) / len(valid), 1) if valid else 0
     avg_oos_wr = round(sum(w["oos_win_rate"] for w in valid) / len(valid), 1) if valid else 0
-    avg_oos_ret= round(sum(w["oos_return"]   for w in valid) / len(valid), 2) if valid else 0
+    avg_oos_ret= round(sum(w["oos_return"] for w in windows) / len(windows), 2)
     avg_oos_pf = round(sum(w["oos_pf"]       for w in valid) / len(valid), 2) if valid else 0
 
     overfit_gap = avg_is_wr - avg_oos_wr
 
-    if avg_oos_wr >= 65 and stability >= 40:
-        verdict = "✅ 策略穩健——可上線交易"
-    elif avg_oos_wr >= 50 and overfit_gap <= 20:
-        verdict = "⚠️  策略可接受——持續監控"
+    if len(valid) < 3 or sum(w["entries"] for w in valid) < _bt.MIN_ENTRIES:
+        verdict = "樣本不足，至少需 3 個有交易的驗證區間與 10 次進場"
+        rec_params = {}
+    elif avg_oos_ret <= 0:
+        verdict = "樣本外平均報酬未達正值"
+        rec_params = {}
     elif overfit_gap > 25:
-        verdict = "❌ 過度擬合——樣本內外差距過大"
+        verdict = "樣本內外勝率差距過大，留意過度擬合"
     else:
-        verdict = "❌ 策略一致性不佳——暫勿使用"
+        verdict = "樣本外平均報酬為正，需持續追蹤"
 
     return {
         "windows":          windows,
@@ -333,6 +326,8 @@ def regime_analysis(
         if idx is None:
             return "side"
         c, e50, e200 = closes[idx], ema50[idx], ema200[idx]
+        if e50 is None or e200 is None:
+            return "unknown"
         if c > e50 and e50 > e200:
             return "bull"
         if c < e50 and e50 < e200:
@@ -376,21 +371,15 @@ def regime_analysis(
             "avg_holding": round(avg_h, 1),
         }
 
-        # Advice
-        if regime == "bull" and wr >= 70:
-            advice.append(f"✅ 多頭市場勝率 {wr:.0f}%——維持現有參數")
-        elif regime == "bull" and wr < 55:
-            advice.append(f"⚠️  多頭市場勝率偏低（{wr:.0f}%）——建議縮小 RSI 甜區至 50-65")
-        if regime == "side" and len(rts) > 3:
-            advice.append(f"⚠️  盤整期有 {len(rts)} 筆交易——建議開啟 BB 緊縮持續≥3天過濾")
-        if regime == "bear" and len(rts) > 0:
-            advice.append(f"🔴 空頭市場出現 {len(rts)} 筆交易——EMA200 過濾可能失效，建議加強共振門檻至 ≥100")
-
-    # ── Optimal regime for this strategy ─────────────────────────────────
+        results[regime]["entries"] = _bt._entries({"trades": rts})
+        if results[regime]["entries"] < _bt.MIN_ENTRIES:
+            advice.append(f"{labels[regime]} 未滿 {_bt.MIN_ENTRIES} 次進場，暫不排名")
+        elif exp < 0:
+            advice.append(f"{labels[regime]} 每筆平均報酬為負，請檢查虧損幅度與交易成本")
     best_regime = max(
-        (r for r in results if results[r].get("num_trades", 0) > 0),
-        key=lambda r: results[r].get("win_rate", 0),
-        default="bull"
+        (r for r in results if results[r].get("entries", 0) >= _bt.MIN_ENTRIES
+         and results[r]["expectancy"] > 0),
+        key=lambda r: results[r]["expectancy"], default=None
     )
 
     return {
@@ -450,6 +439,9 @@ def parameter_stability(
             "bars":      len(block),
         })
 
+    if sum(bool(b["params"]) for b in blocks) < 3:
+        return {"error": "至少 3 個區間各需 10 次不同進場，資料不足以比較穩定性"}
+
     # ── Per-parameter stability (% of blocks agreeing on a value) ────────
     param_keys = ["sm_threshold", "bp_threshold", "cr_threshold",
                   "rs_threshold", "rsi_lo", "max_5d_gain"]
@@ -477,9 +469,9 @@ def parameter_stability(
     rec = {pk: stability[pk]["recommended"] for pk in param_keys if pk in stability}
 
     verdict = (
-        "✅ 參數高度穩定（過度擬合風險低）" if overall >= 70 else
+        "參數一致性高，仍須樣本外驗證" if overall >= 70 else
         "⚠️  參數中等穩定——建議加大數據量" if overall >= 50 else
-        "❌ 參數不穩定——過度擬合風險高"
+        "參數一致性偏低"
     )
 
     return {

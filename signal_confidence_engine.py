@@ -117,6 +117,9 @@ _INSTITUTIONAL_COLUMNS = {
     "net_return_1d": "REAL",
     "net_return_3d": "REAL",
     "net_return_5d": "REAL",
+    "net_return_10d": "REAL",
+    "net_return_20d": "REAL",
+    "net_return_60d": "REAL",
     "prediction_probability": "REAL",
     "quote_source": "TEXT",
     "quote_timestamp": "TEXT",
@@ -401,6 +404,60 @@ def update_outcomes(updates) -> dict:
     return {"ok": True, "updated": updated, "errors": errors}
 
 
+def extend_history(symbol, ohlcv):
+    """Append longer observations without changing five-day model labels."""
+    sym = str(symbol or "").strip().upper()
+    if not sym or not isinstance(ohlcv, dict) or ohlcv.get("is_demo"):
+        return 0
+    bars = _dated_bars(ohlcv)
+    if len(bars) < 11:
+        return 0
+    from institutional_guard import expected_last_completed_session
+    cutoff = expected_last_completed_session(sym)
+    if cutoff is None:
+        return 0
+    bars = [bar for bar in bars if bar["date"] <= cutoff]
+    by_date = {bar["date"]: i for i, bar in enumerate(bars)}
+    actual_opens = {}
+    dates = ohlcv.get("dates") or []
+    timestamps = ohlcv.get("timestamps") or []
+    for i, value in enumerate(ohlcv.get("opens") or []):
+        day = _parse_day(dates[i]) if i < len(dates) else None
+        if day is None and i < len(timestamps):
+            day = _timestamp_day(timestamps[i])
+        if day:
+            actual_opens[day] = _positive_float(value)
+    cost = _round_trip_cost_pct(sym)
+    changed = 0
+    with _LOCK, sqlite3.connect(_DB_PATH) as db:
+        rows = db.execute(
+            """SELECT id, signal_date, decision, round_trip_cost_pct, entry_fill_date
+               FROM signal_history WHERE symbol=? AND is_demo=0
+               AND outcome_model='NEXT_OPEN_COST_ADJUSTED_V1'
+               AND net_return_60d IS NULL""", (sym,)
+        ).fetchall()
+        for key, day, decision, saved_cost, filled in rows:
+            anchor = by_date.get(_parse_day(day))
+            if anchor is None or anchor + 10 >= len(bars):
+                continue
+            entry_day = bars[anchor + 1]["date"]
+            entry = actual_opens.get(entry_day)
+            if not entry or (filled and entry_day != _parse_day(filled)):
+                continue
+            for horizon in (10, 20, 60):
+                if anchor + horizon >= len(bars):
+                    break
+                gross = _pct_change(entry, bars[anchor + horizon]["close"])
+                net = _directional_net_return(decision, gross, cost if saved_cost is None else saved_cost)
+                if net is not None:
+                    column = f"net_return_{horizon}d"
+                    changed += db.execute(
+                        f"UPDATE signal_history SET {column}=? WHERE id=? AND {column} IS NULL",
+                        (net, key),
+                    ).rowcount
+    return changed
+
+
 def update_symbol_outcomes(
     symbol: str,
     ohlcv: dict,
@@ -422,6 +479,11 @@ def update_symbol_outcomes(
     if len(bars) < 2:
         return {"ok": True, "updated": 0, "skipped": "insufficient_bars"}
     benchmark_bars = _dated_bars(benchmark_ohlcv or {})
+    try:
+        extend_history(sym, ohlcv)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception("Long horizon update failed for %s", sym)
 
     try:
         with sqlite3.connect(_DB_PATH) as conn:
@@ -439,7 +501,7 @@ def update_symbol_outcomes(
     updates: list[dict] = []
     for row in pending:
         signal_day = _parse_day(row.get("signal_date"))
-        if signal_day is None:
+        if signal_day is None or signal_day < bars[0]["date"]:
             continue
         entry_idx = _next_bar_index(bars, signal_day)
         if entry_idx is None:

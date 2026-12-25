@@ -2141,12 +2141,17 @@ def api_walkforward():
         limited = _rate_limit("walkforward", 4, 60)
         if limited is not None:
             return limited
-        payload   = request.json or {}
+        payload   = request.get_json(silent=True)
+        if not isinstance(payload, dict) or payload.get("is_demo"):
+            return jsonify(ok=False, error="請使用真實行情及有效的 JSON 物件"), 400
         strategy  = payload.get("strategy", "decision_core")
         ohlcv     = payload.get("ohlcv")
         params    = payload.get("params", {})
-        train_pct = float(payload.get("train_pct", 0.7))
-        if strategy not in _bt.STRATEGIES:
+        try:
+            train_pct = float(payload.get("train_pct", 0.7))
+        except (TypeError, ValueError):
+            return jsonify(ok=False, error="切分比例格式錯誤"), 400
+        if not isinstance(strategy, str) or strategy not in _bt.STRATEGIES:
             return jsonify({"ok": False, "error": "unknown strategy"}), 400
         if not isinstance(params, dict):
             return jsonify({"ok": False, "error": "params must be an object"}), 400
@@ -2155,6 +2160,8 @@ def api_walkforward():
         if not 0.5 <= train_pct <= 0.9:
             return jsonify({"ok": False, "error": "train_pct must be between 0.5 and 0.9"}), 400
         result = _bt.walk_forward(ohlcv, strategy, train_pct, params)
+        if result.get("error"):
+            return jsonify(ok=False, error=result["error"]), 400
         return jsonify({"ok": True, **result})
     except Exception as e:
         traceback.print_exc()
@@ -2169,13 +2176,15 @@ def api_optimize():
         limited = _rate_limit("optimize", 3, 60)
         if limited is not None:
             return limited
-        payload  = request.json or {}
+        payload  = request.get_json(silent=True)
+        if not isinstance(payload, dict) or payload.get("is_demo"):
+            return jsonify(ok=False, error="請使用真實行情及有效的 JSON 物件"), 400
         strategy = payload.get("strategy", "decision_core_v2")
-        metric   = payload.get("metric", "win_rate")
+        metric   = payload.get("metric", "expectancy")
         ohlcv    = payload.get("ohlcv")
-        if strategy not in _bt.STRATEGIES:
+        if not isinstance(strategy, str) or strategy not in ("decision_core", "decision_core_v2", "decision_core_v3"):
             return jsonify({"ok": False, "error": "unknown strategy"}), 400
-        if metric not in {
+        if not isinstance(metric, str) or metric not in {
             "win_rate", "total_return", "sharpe", "sortino",
             "calmar", "profit_factor", "expectancy",
         }:
@@ -2183,6 +2192,8 @@ def api_optimize():
         if not isinstance(ohlcv, list) or (ohlcv := _validated_ohlcv_rows(ohlcv)) is None:
             return jsonify({"ok": False, "error": "valid ohlcv required"}), 400
         result = _bt.optimize_parameters(ohlcv, strategy, metric)
+        if result.get("error"):
+            return jsonify(ok=False, error=result["error"]), 400
         return jsonify({"ok": True, **result})
     except Exception as e:
         traceback.print_exc()
@@ -2720,6 +2731,8 @@ def api_optimizer_run():
             return limited
         import optimizer as _opt
         payload  = request.json or {}
+        if not isinstance(payload, dict) or payload.get("is_demo"):
+            return jsonify(ok=False, error="請使用真實行情及有效的 JSON 物件"), 400
         analysis = payload.get("analysis", "rolling_wf")
         ohlcv    = payload.get("ohlcv", [])
         strategy = payload.get("strategy", "decision_core_v3")
@@ -5332,6 +5345,23 @@ def api_signal_confidence_update():
     except Exception as e:
         traceback.print_exc()
         return jsonify({"ok": False, "error": str(e)}), 500
+
+
+@app.post("/api/research/factors")
+def research_factors():
+    auth = _require_auth()
+    if auth:
+        return auth
+    limited = _rate_limit("research_factors", 6, 60)
+    if limited is not None:
+        return limited
+    from research_factors import compare
+    body = request.get_json(silent=True)
+    try:
+        rows = compare(body.get("symbols") if isinstance(body, dict) else None)
+    except ValueError as exc:
+        return jsonify(ok=False, error=str(exc)), 400
+    return jsonify(ok=True, rows=rows)
 
 
 @app.route("/api/signal-history")

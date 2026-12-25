@@ -1,0 +1,194 @@
+<style>
+#sj-hub{margin:8px 0 14px;border:1px solid var(--border,#303b48);background:var(--surface,#151d29);border-radius:14px;overflow:hidden;font-size:14px;color:var(--text)}
+#sj-hub nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:2px;padding:4px}
+#sj-hub button,#sj-hub a{font:inherit;text-decoration:none;cursor:pointer;border:0;color:inherit;background:transparent;text-align:center;border-radius:9px;min-height:44px;display:grid;place-items:center;padding:4px}
+#sj-hub button[aria-expanded=true],#sj-hub a:hover,#sj-hub button:hover{background:#233c46;color:#98f1db}
+#sj-hub section{padding:14px;border-top:1px solid #354252}
+#sj-hub h3{font-size:16px;margin:0 0 6px}
+#sj-hub p{font-size:13px;line-height:1.65;color:var(--muted);margin:6px 0}
+#sj-hub .sj-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(112px,1fr));gap:8px;margin:10px 0}
+#sj-hub .sj-row>*{background:var(--surface2,#202937);padding:9px;border-radius:8px;min-width:0}
+#sj-hub input,#sj-hub select{font-size:16px;width:100%;box-sizing:border-box;min-height:38px;background:transparent;color:inherit;border:0;border-bottom:1px solid #657486}
+#sj-hub output{display:block;line-height:1.8;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;color:#82d9ce;white-space:pre-line}
+#sj-hub table{width:100%;font-size:13px;border-collapse:collapse;text-align:right;font-variant-numeric:tabular-nums}
+#sj-hub td,#sj-hub th{padding:8px 2px;border-bottom:1px solid #354252}
+#sj-hub td:first-child,#sj-hub th:first-child{text-align:left}
+@media(max-width:460px){ #sj-hub nav{font-size:13px}#sj-hub nav>*{padding:0}}
+</style>
+<div id="sj-hub">
+<nav aria-label="研究工作區">
+<button type="button" data-pane="today" aria-expanded="false">今日</button>
+<button type="button" data-pane="screen" aria-expanded="false">選股</button>
+<button type="button" data-pane="stock" aria-expanded="false">個股</button>
+<button type="button" data-pane="wealth" aria-expanded="false">資產</button>
+<button type="button" data-pane="lab" aria-expanded="false">研究室</button>
+</nav>
+<section id="sj-today" hidden>
+<h3>今日追蹤</h3>
+<div class="sj-row"><a href="#moc-wrap">市場戰情</a><a href="/intelligence">市場情報</a><a href="/evolution">決策中樞</a><button data-go="daily-report">每日報告</button></div>
+</section>
+<section id="sj-screen" hidden>
+<h3>多因子比較</h3>
+<label>輸入 1 至 5 檔股票，用逗號分隔<input id="sj-tickers" placeholder="2330.TW, 2454.TW" maxlength="110" autocomplete="off"></label>
+<div class="sj-row"><label>由高到低排列<select id="sj-order"><option value="revenueGrowth">營收成長</option><option value="returnOnEquity">股東權益報酬率</option><option value="profitMargins">淨利率</option><option value="trend">均線差幅</option></select></label><button id="sj-compare">讀取財務摘要</button></div>
+<output id="sj-result"></output>
+<div id="sj-cards"></div>
+<p>Yahoo Finance 最新摘要，快取 15 分鐘。財務欄位可能涵蓋不同期間，均線差幅為 50 日均價相對 200 日均價的差異。缺值排在最後，不納入歷史回測。金額以財報幣別表示。</p>
+<div class="sj-row"><button data-go="radar">市場雷達</button><button data-go="signal">訊號雷達</button><button data-go="alerts">價格警報</button><button data-go="decision-alerts">決策警報</button></div>
+</section>
+<section id="sj-stock" hidden>
+<h3>個股研究</h3><p id="sj-symbol"></p>
+<div class="sj-row"><button data-find>查詢代碼</button><button data-go="analysis">動能分析</button><button data-go="kline">K 線</button><button data-go="chips">籌碼</button><button data-go="debate">分析師辯論</button></div>
+</section>
+<section id="sj-wealth" hidden>
+<h3>現金流與壓力測試</h3>
+<p>金額請用同一幣別。試算只在此頁進行，重新整理後清除。</p>
+<div class="sj-row">
+<label>投資市值<input type="number" min="0" inputmode="decimal" id="sj-value"></label>
+<label>現金備用金<input type="number" min="0" inputmode="decimal" id="sj-cash"></label>
+<label>借款餘額<input type="number" min="0" inputmode="decimal" id="sj-loan"></label>
+<label>年利率 %<input type="number" min="0" step="any" inputmode="decimal" id="sj-rate"></label>
+<label>預估年股息<input type="number" min="0" inputmode="decimal" id="sj-div"></label>
+<label>股息減少 %<input type="number" min="0" max="100" value="0" id="sj-cut"></label>
+<label>升息百分點<input type="number" min="0" step="any" value="0" id="sj-hike"></label>
+<label>每月目標<input type="number" min="0" value="0" id="sj-goal"></label>
+</div>
+<details><summary>質押試算（選填）</summary>
+<div class="sj-row"><label>已質押市值<input type="number" id="sj-pledged" min="0" value="0"></label>
+<label>其中質押借款<input type="number" id="sj-secured" min="0" value="0"></label></div>
+<p>兩項均已含在上方總額內。簡化比率為質押市值除以質押借款，實際契約可能另計折扣或擔保品。</p></details>
+<output id="sj-budget">填入前五項即可試算，無借款可填 0。</output>
+<p>以單利、只繳息及股息平均分攤估算，未扣稅費及本金。淨值為市值加現金減借款，未計其他資產。股息可能變動。</p>
+<div class="sj-row"><button data-go="position">持倉管理</button><button data-go="stress-test">組合壓力測試</button></div>
+</section>
+<section id="sj-lab" hidden>
+<h3>歷史訊號驗證</h3>
+<p>最近 500 筆紀錄，排除示範資料。按股票與訊號日期保留最早一筆同方向紀錄。各期樣本不同，重疊持有期可能相關。</p>
+<div class="sj-row"><label>訊號方向<select id="sj-side"><option value="long">買進</option><option value="short">賣出或減碼</option></select></label><button id="sj-reload">重新讀取</button></div>
+<output id="sj-status"></output>
+<table><thead><tr><th>日 K 數</th><th>已驗證</th><th>正報酬占比</th><th>平均淨報酬</th></tr></thead><tbody id="sj-history"></tbody></table>
+<details><summary>檢視 5 日淨報酬為負的訊號</summary><output id="sj-loss"></output></details>
+<p>次一根開盤至第 N 根收盤，扣除估計成本。賣出類以價格下跌為正方向。10／20／60 根在重新分析該股票時回填。少於 10 筆僅供觀察。</p>
+<div class="sj-row"><button data-go="backtest">策略回測</button><button data-go="quant">量化驗證</button><button data-go="obs-log">觀察日誌</button><a href="/evolution">模擬交易</a></div>
+</section>
+<output id="sj-tip" role="status" style="padding:0 14px"></output>
+</div>
+<script>
+(()=>{
+const hub=document.getElementById('sj-hub'), by=id=>document.getElementById('sj-'+id);
+const money=new Intl.NumberFormat('zh-TW',{maximumFractionDigits:0}).format;
+let snapshots=[];
+function draw(){
+  const key=by('order').value, cards=by('cards');
+  cards.replaceChildren();
+  const pct=x=>Number.isFinite(x)?(x*100).toFixed(1)+'%':'—';
+  const amount=(x,r)=>Number.isFinite(x)?r.currency+' '+money(x):'—';
+  for(const r of [...snapshots].sort((a,b)=>(b[key]??-Infinity)-(a[key]??-Infinity))){
+    const card=document.createElement('details'), title=document.createElement('summary');
+    title.textContent=r.symbol+'　'+(r.available?pct(r[key])+' · '+r.sector:'資料暫缺');
+    card.style.cssText='padding:12px 0;border-bottom:1px solid #354252;overflow-wrap:anywhere';
+    card.append(title);
+    if(r.available){
+      for(const text of [
+        '最近財季 '+(r.period||'待確認')+' · 讀取 '+new Date(r.fetched).toLocaleString('zh-TW'),
+        '營收成長 '+pct(r.revenueGrowth)+' · 獲利成長 '+pct(r.earningsGrowth),
+        '淨利率 '+pct(r.profitMargins)+' · ROE '+pct(r.returnOnEquity),
+        '本益比 '+(r.trailingPE?.toFixed(2)??'—')+' · 均線差幅 '+pct(r.trend),
+        '自由現金流 '+amount(r.freeCashflow,r)+' · 總債務 '+amount(r.totalDebt,r),
+        ...r.flags
+      ]){const line=document.createElement('p');line.textContent=text;card.append(line);}
+      card.open=snapshots.length===1;
+    }
+    cards.append(card);
+  }
+}
+by('order').onchange=draw;
+by('compare').onclick=async()=>{
+  const symbols=by('tickers').value.trim().split(/[，,\s]+/).filter(Boolean);
+  const status=by('result'), button=by('compare');
+  snapshots=[];draw();
+  if(!symbols.length||symbols.length>5){status.textContent='請輸入 1 至 5 個代碼。';return;}
+  button.disabled=true;status.textContent='正在讀取財務資料…';
+  try{
+    const r=await fetch('/api/research/factors',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({symbols}),signal:AbortSignal.timeout(25000)});
+    const data=await r.json();
+    if(!r.ok||!data.ok)throw Error(data.error||'請確認登入後重試');
+    snapshots=data.rows;draw();
+    status.textContent='可用 '+snapshots.filter(x=>x.available).length+'／'+snapshots.length+' 檔 · 點選代碼查看明細';
+  }catch(e){status.textContent='讀取失敗，請稍後再試。'+e.message;}
+  finally{button.disabled=false;}
+};
+function budget(){
+  const fields=['value','cash','loan','rate','div','cut','hike','goal','pledged','secured'].map(id=>by(id).valueAsNumber);
+  const [v,c,l,r,d,cut,hike,goal,pledged,secured]=fields, out=by('budget');
+  if(fields.some(x=>!Number.isFinite(x)||x<0)||cut>100){
+    out.textContent='請填妥非負數，股息減幅限 0 至 100%。';return;
+  }
+  if(pledged>v||secured>l||(secured&&!pledged)){
+    out.textContent='請確認質押市值及借款均已包含在總額內。';return;
+  }
+  const interest=l*(r+hike)/100, income=d*(1-cut/100), net=(income-interest)/12;
+  out.textContent=[
+    '每月利息 '+money(interest/12)+'　每月淨現金流 '+money(net),
+    interest?'股息覆蓋利息 '+(income/interest).toFixed(2)+' 倍':'無利息支出',
+    ...(goal?['每月目標差額 '+money(net-goal)]:[]),
+    ...[0,20,30,50].map(drop=>(drop?'下跌 '+drop+'%':'目前')+'　淨值 '+money(v*(1-drop/100)+c-l)+(secured?"　質押比率 "+(pledged*(100-drop)/secured).toFixed(1)+"%":""))
+  ].join('\n');
+}
+by('wealth').addEventListener('input',budget);
+let serial=0;
+async function history(){
+  const id=++serial, table=by('history'), status=by('status');
+  by('loss').textContent='';table.replaceChildren(); status.textContent='讀取中…';
+  try{
+    const r=await fetch('/api/signal-history?limit=500',{cache:'no-store'});
+    const data=await r.json();
+    if(id!==serial)return;
+    if(!r.ok||!data.ok||!Array.isArray(data.records))throw Error();
+    const allowed=by('side').value==='long'?['BUY','STRONG_BUY']:['SELL','TRIM'];
+    const records=new Map();
+    for(const row of data.records){
+      if(!row.is_demo&&allowed.includes(row.decision)&&row.outcome_model==='NEXT_OPEN_COST_ADJUSTED_V1')
+        records.set(row.symbol+'|'+row.signal_date,row);
+    }
+    status.textContent=records.size?'符合條件 '+records.size+' 筆':'尚無符合條件的紀錄';
+    const losses=[...records.values()].filter(x=>Number.isFinite(x.net_return_5d)&&x.net_return_5d<0);
+    by('loss').textContent=losses.length?losses.sort((a,b)=>a.net_return_5d-b.net_return_5d).slice(0,8).map(x=>
+      x.signal_date+' '+x.symbol+' '+x.net_return_5d.toFixed(2)+'% · '+(x.false_signal_reason||'原因未分類')).join('\n'):'目前沒有符合條件的負報酬紀錄';
+    for(const n of [5,10,20,60]){
+      const vals=Array.from(records.values(),x=>x['net_return_'+n+'d']).filter(Number.isFinite);
+      const count=vals.length, tr=table.insertRow();
+      for(const v of [n,count+(count&&count<10?' ⚠':''),
+        count?(100*vals.filter(x=>x>0).length/count).toFixed(1)+'%':'—',
+        count?(vals.reduce((a,b)=>a+b,0)/count).toFixed(2)+'%':'—'])tr.insertCell().textContent=v;
+    }
+  }catch{if(id===serial)status.textContent='無法讀取紀錄，請確認登入後重試。'}
+}
+by('side').onchange=history;by('reload').onclick=history;
+function find(){const el=document.getElementById('sym');el.scrollIntoView({block:'center'});el.focus();}
+hub.querySelector('[data-find]').onclick=find;
+for(const btn of hub.querySelectorAll('[data-pane]')){
+  const pane=by(btn.dataset.pane);
+  btn.setAttribute('aria-controls',pane.id);
+  btn.onclick=()=>{
+    const open=pane.hidden;
+    for(const b of hub.querySelectorAll('[data-pane]')){
+      by(b.dataset.pane).hidden=b!==btn||!open;
+      b.setAttribute('aria-expanded',String(open&&b===btn));
+    }
+    by('tip').textContent='';
+    if(open&&pane===by('lab'))history();
+    if(open&&pane===by('stock'))by('symbol').textContent=_lastSymbol?
+      _lastSymbol+' · '+(_lastOHLCV?.at(-1)?.date||'日期待確認')+(_lastComputedData?.isDemo?' · 模擬資料':''):'先輸入代碼，例如 2330.TW。';
+  };
+}
+for(const b of hub.querySelectorAll('[data-go]'))b.onclick=()=>{
+  const tabs=document.getElementById('tabs');
+  if(!tabs.getClientRects().length||!_lastSymbol){
+    by('tip').textContent='請先查詢一檔股票，再開啟此工具。';find();return;
+  }
+  switchTab(b.dataset.go);
+  document.getElementById(b.dataset.go==='analysis'?'detail':b.dataset.go+'-section')?.scrollIntoView({block:'start'});
+};
+})();
+</script>
